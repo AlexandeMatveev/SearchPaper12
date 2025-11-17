@@ -1,60 +1,42 @@
-import os
-import requests
+import uvicorn
 from fastapi import FastAPI
-from dotenv import load_dotenv
-from neo4j import GraphDatabase
-
-
 from strawberry.fastapi import GraphQLRouter
-import strawberry 
 
+from app.api.graphql.schema import schema
+from app.api.rest.endpoints import router as rest_router
+from app.data.database import neo4j_connection
+from app.core.config import settings
 
-from schema import Query
+# Создание FastAPI приложения
+app = FastAPI(
+    title="Semantic Paper Search API",
+    description="API для семантического поиска научных статей",
+    version="1.0.0"
+)
 
-
-
-schema = strawberry.Schema(Query)
-
-
-
-load_dotenv()
-
-NEO4J_URI = os.getenv("NEO4J_URI")
-NEO4J_USER = os.getenv("NEO4J_USER")
-NEO4J_PASS = os.getenv("NEO4J_PASS")
-MISTRAL_API_KEY = os.getenv("MISTRAL_API_KEY")
-
-driver = GraphDatabase.driver(NEO4J_URI, auth=(NEO4J_USER, NEO4J_PASS))
-app = FastAPI(title="Semantic Paper Search")
-
-def get_embedding(query: str):
-    url = "https://api.mistral.ai/v1/embeddings"
-    headers = {"Authorization": f"Bearer {MISTRAL_API_KEY}"}
-    data = {"model": "mistral-embed", "input": query}
-    r = requests.post(url, json=data, headers=headers)
-    r.raise_for_status()
-    return r.json()["data"][0]["embedding"]
-
-
-
-
-# Подключаем GraphQL через роутер
+# Подключение GraphQL
 graphql_app = GraphQLRouter(schema)
-
-# Добавляем роут для /graphql
 app.include_router(graphql_app, prefix="/graphql")
 
+# Подключение REST API
+app.include_router(rest_router)
 
-@app.get("/search")
-def search_papers(q: str, top_k: int = 5):
-    query_emb = get_embedding(q)
-    with driver.session() as session:
-        results = session.run("""
-            CALL db.index.vector.queryNodes('paper_embeddings_index', $top_k, $emb)
-            YIELD node, score
-            RETURN node.title AS title, node.link AS link, node.year AS year, node.bibtex AS bibtex, score
-            ORDER BY score DESC
-        """, top_k=top_k, emb=query_emb).data()
-    return results
+@app.on_event("startup")
+async def startup_event():
+    """Действия при запуске приложения"""
+    print("🚀 Semantic Paper Search API запущен")
 
+@app.on_event("shutdown")
+async def shutdown_event():
+    """Действия при завершении работы"""
+    neo4j_connection.close()
+    print("👋 Приложение остановлено")
 
+if __name__ == "__main__":
+    uvicorn.run(
+        "main:app",
+        host="0.0.0.0",
+        port=8000,
+        reload=True,
+        log_level="info"
+    )

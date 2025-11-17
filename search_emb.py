@@ -1,50 +1,37 @@
 import os
-import requests
+import sys
 from pathlib import Path
-from dotenv import load_dotenv
-from neo4j import GraphDatabase
 
-load_dotenv()
+# Добавляем app в путь для импортов
+sys.path.append(os.path.join(os.path.dirname(__file__), 'app'))
 
-NEO4J_URI = os.getenv("NEO4J_URI")
-NEO4J_USER = os.getenv("NEO4J_USER")
-NEO4J_PASS = os.getenv("NEO4J_PASS")
-MISTRAL_API_KEY = os.getenv("MISTRAL_API_KEY")
-PAPERS_DIR = Path(os.getenv("PAPERS_DIR", "./data/papers"))
-
-driver = GraphDatabase.driver(NEO4J_URI, auth=(NEO4J_USER, NEO4J_PASS))
-
-def get_embedding(text: str):
-    url = "https://api.mistral.ai/v1/embeddings"
-    headers = {"Authorization": f"Bearer {MISTRAL_API_KEY}"}
-    data = {"model": "mistral-embed", "input": text[:4000]}
-    r = requests.post(url, json=data, headers=headers)
-    r.raise_for_status()
-    return r.json()["data"][0]["embedding"]
+from app.infrastructure.neo4j_repo import PaperRepository
+from app.core.embeddings import embedding_service
+from app.data.database import neo4j_connection
 
 def process_papers():
-    with driver.session() as session:
-        papers = session.run("""
-            MATCH (p:Paper)
-            WHERE p.storage_uri IS NOT NULL
-            RETURN p.paper_id AS pid, p.storage_uri AS uri
-        """).data()
-
-    for p in papers:
-        file_path = Path(p["uri"].replace("file://", ""))
+    """Обработка статей и создание эмбеддингов"""
+    repo = PaperRepository()
+    papers = repo.get_all_papers()
+    
+    for paper in papers:
+        if not paper.storage_uri:
+            print(f"⚠️ У статьи {paper.paper_id} нет storage_uri, пропускаю.")
+            continue
+            
+        file_path = Path(paper.storage_uri.replace("file://", ""))
         if not file_path.exists():
             print(f"⚠️ Файл {file_path} не найден, пропускаю.")
             continue
 
-        text = file_path.read_text(encoding="utf-8")
-        emb = get_embedding(text)
-        with driver.session() as session:
-            session.run("""
-                MATCH (p:Paper {paper_id: $pid})
-                SET p.embedding = $emb
-            """, pid=p["pid"], emb=emb)
-        print(f"✅ {p['pid']} — embedding сохранён ({len(emb)} dim)")
+        try:
+            text = file_path.read_text(encoding="utf-8")
+            emb = embedding_service.get_embedding(text)
+            repo.update_paper_embedding(paper.paper_id, emb)
+            print(f"✅ {paper.paper_id} — embedding сохранён ({len(emb)} dim)")
+        except Exception as e:
+            print(f"❌ Ошибка при обработке {paper.paper_id}: {e}")
 
 if __name__ == "__main__":
     process_papers()
-    driver.close()
+    neo4j_connection.close()
