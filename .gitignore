@@ -1,0 +1,14 @@
+# Environment variables
+.env
+.env.local
+.env.development
+.env.production
+.env.test
+
+# Virtual environment directories
+env/
+venv/
+.venv/
+
+# Environment specific files
+*.env
